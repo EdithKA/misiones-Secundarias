@@ -35,15 +35,21 @@ input,textarea,select{width:100%;font:500 17px Rajdhani,sans-serif;padding:10px;
 .who{width:30px;height:30px;border-radius:50%;border:3px solid #fff;display:grid;place-items:center;color:#140b2e;font:14px Bungee,sans-serif;box-shadow:0 0 0 6px #ffffff33}
 #banner{position:fixed;z-index:1200;top:35%;left:0;right:0;text-align:center;font:30px Bungee,sans-serif;color:var(--gold);text-shadow:0 0 20px var(--pink),0 3px 0 #000;padding:0 12px;pointer-events:none;opacity:0;transition:.3s}
 #banner.show{opacity:1}
+#toast{position:fixed;z-index:1200;top:90px;right:0;background:#140b2eee;border-right:5px solid var(--pink);border-radius:12px 0 0 12px;padding:10px 14px;font-weight:700;transform:translateX(110%);transition:.4s;pointer-events:none}
+#toast.show{transform:none}
+.hearts{font-size:24px;letter-spacing:4px;color:var(--pink)}
+#bottom button{padding:10px 9px;font-size:15px}
 </style>
 </head>
 <body>
 <div id="map"></div>
 <div class="hud" id="top"><h1>TRÍO CITY</h1><span id="cash">0 €</span></div>
 <div id="banner" role="status"></div>
+<div id="toast" role="status"></div>
 <div class="hud" id="bottom">
   <button id="bShare">📡 Ubicación OFF</button>
   <button id="bList" class="main">Misiones</button>
+  <button id="bLove">💞 Relación</button>
   <button id="bInvite">Invitar</button>
 </div>
 <div class="sheet" id="sheet"></div>
@@ -99,6 +105,32 @@ const icon = (cls, col, letter) => L.divIcon({
   html: `<div class="${cls}" style="background:${col};color:${col}"><b style="color:#140b2e">${esc(letter)}</b></div>`
 });
 
+// Relaciones: suma cada misión que una completa y que puso la otra
+const LEVELS = ['Running on Empty', 'Not So Hot', 'Crazy in Love', 'Hot Together'];
+const PER_LEVEL = 3;
+const bond = (a, b) => Object.values(data.missions).filter(m =>
+  m.done && ((m.by === a && m.doneBy === b) || (m.by === b && m.doneBy === a))).length;
+const level = n => Math.min(4, 1 + Math.floor(n / PER_LEVEL));
+const hearts = l => '♥'.repeat(l) + '♡'.repeat(4 - l);
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 3500);
+}
+$('bLove').onclick = () => {
+  const ids = Object.keys(data.players);
+  const pairs = ids.flatMap((a, i) => ids.slice(i + 1).map(b => [a, b]));
+  open(`<h2>Relaciones</h2>${pairs.map(([a, b]) => {
+    const n = bond(a, b), l = level(n);
+    return `<div class="card"><b>${esc(nameOf(a))} & ${esc(nameOf(b))}</b>
+      <div class="hearts">${hearts(l)}</div>${LEVELS[l - 1]} · ${l}/4<br>
+      ${l < 4 ? `Faltan ${l * PER_LEVEL - n} misiones para subir` : '¡Nivel máximo!'}</div>`;
+  }).join('') || '<p>Invita a las demás para empezar.</p>'}<button id="x">Cerrar</button>`);
+  $('x').onclick = close;
+};
+
 function render() {
   layer.clearLayers();
   let cash = 0;
@@ -134,10 +166,15 @@ function showMission(id) {
     <button id="go">Cómo llegar</button><button id="del">Borrar</button><button id="x">Cerrar</button></div>`);
   $('x').onclick = close;
   $('go').onclick = () => window.open(`https://www.google.com/maps/dir/?api=1&destination=${Number(m.lat)},${Number(m.lng)}`);
-  $('del').onclick = () => { if (confirm('¿Borrar la misión?')) { write('missions/' + id, null); close(); } };
+  $('del').onclick = () => { if (confirm(m.done ? '¿Borrar? Se perderán sus puntos de relación y dinero.' : '¿Borrar la misión?')) { write('missions/' + id, null); close(); } };
   $('done').onclick = () => {
+    const before = m.by ? level(bond(m.by, me.id)) : 0;
     write('missions/' + id, { ...m, done: !m.done, doneBy: m.done ? null : me.id });
     close();
+    if (!m.done && m.by && m.by !== me.id) {
+      const now = level(bond(m.by, me.id));
+      toast(`♥ Tu relación con ${nameOf(m.by)} ${now > before ? 'sube a ' + LEVELS[now - 1] : 'mejora'}`);
+    }
   };
 }
 
