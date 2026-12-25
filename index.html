@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#140b2e">
+<title>Trío City</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Rajdhani:wght@500;700&display=swap">
+<style>
+:root{--bg:#140b2e;--pink:#ff4fa3;--cyan:#38f2d0;--gold:#ffd166}
+*{box-sizing:border-box;margin:0}
+body{font:500 17px Rajdhani,sans-serif;background:var(--bg);color:#fff;overflow:hidden}
+#map{position:fixed;inset:0;background:var(--bg)}
+.leaflet-tile{filter:invert(1) hue-rotate(215deg) saturate(1.6) brightness(.9)}
+h1,h2{font-family:Bungee,sans-serif;font-weight:400}
+.hud{position:fixed;z-index:1000;left:12px;right:12px;display:flex;gap:8px;align-items:center}
+#top{top:calc(10px + env(safe-area-inset-top));justify-content:space-between;pointer-events:none;text-shadow:0 2px 6px #000}
+#top h1{font-size:20px;color:var(--pink)}
+#cash{font:22px Bungee,sans-serif;color:var(--gold)}
+#bottom{bottom:calc(22px + env(safe-area-inset-bottom));justify-content:center}
+button{font:700 16px Rajdhani,sans-serif;border:2px solid var(--cyan);background:#140b2eee;color:#fff;padding:10px 14px;border-radius:12px;cursor:pointer}
+button.on{background:var(--cyan);color:var(--bg)}
+button.main{background:var(--pink);border-color:var(--pink)}
+.sheet{position:fixed;z-index:1100;left:0;right:0;bottom:0;max-height:75vh;overflow:auto;background:#1d1040f7;border-top:3px solid var(--pink);border-radius:20px 20px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));display:none}
+.sheet.open{display:block}
+.sheet h2{font-size:18px;margin-bottom:10px}
+input,textarea,select{width:100%;font:500 17px Rajdhani,sans-serif;padding:10px;margin-bottom:10px;border-radius:10px;border:1px solid #6b52b5;background:#0d0720;color:#fff}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.card{border-left:5px solid var(--pink);background:#ffffff12;border-radius:8px;padding:10px;margin-bottom:10px}
+.card.done{opacity:.55;border-color:var(--cyan)}
+.pin{width:34px;height:34px;border-radius:50% 50% 50% 4px;transform:rotate(-45deg);border:3px solid #fff;display:grid;place-items:center;box-shadow:0 0 14px currentColor}
+.pin b{transform:rotate(45deg);color:#140b2e;font:15px Bungee,sans-serif}
+.who{width:30px;height:30px;border-radius:50%;border:3px solid #fff;display:grid;place-items:center;color:#140b2e;font:14px Bungee,sans-serif;box-shadow:0 0 0 6px #ffffff33}
+#banner{position:fixed;z-index:1200;top:35%;left:0;right:0;text-align:center;font:30px Bungee,sans-serif;color:var(--gold);text-shadow:0 0 20px var(--pink),0 3px 0 #000;padding:0 12px;pointer-events:none;opacity:0;transition:.3s}
+#banner.show{opacity:1}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="hud" id="top"><h1>TRÍO CITY</h1><span id="cash">0 €</span></div>
+<div id="banner" role="status"></div>
+<div class="hud" id="bottom">
+  <button id="bShare">📡 Ubicación OFF</button>
+  <button id="bList" class="main">Misiones</button>
+  <button id="bInvite">Invitar</button>
+</div>
+<div class="sheet" id="sheet"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+// ===== PEGA AQUÍ TU CONFIG DE FIREBASE =====
+const firebaseConfig = {
+  apiKey: "AIzaSyASgHlkpgd-xJKZqr-amKUUZ4pLtoIBxi8",
+  authDomain: "misiones-secundarias-d05ad.firebaseapp.com",
+  databaseURL: "https://misiones-secundarias-d05ad-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "misiones-secundarias-d05ad",
+  storageBucket: "misiones-secundarias-d05ad.firebasestorage.app",
+  messagingSenderId: "244215599459",
+  appId: "1:244215599459:web:e2ea0b16a8e9a305ad8356"
+};
+// =================================================================================
+
+const COLORS = ['#ff4fa3', '#38f2d0', '#ffd166'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const rand = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
+const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+const room = /^#[a-f0-9]{24}$/.test(location.hash) ? location.hash.slice(1) : (load('room') || rand());
+save('room', room);
+history.replaceState(null, '', '#' + room);
+const me = load('me') || { id: rand() };
+
+let data = { missions: {}, players: {} };
+let write; // write(ruta, valor); valor null = borrar
+
+const map = L.map('map', { zoomControl: false }).setView([39.4699, -0.3763], 14); // Valencia
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+const layer = L.layerGroup().addTo(map);
+
+const sheet = $('sheet');
+const close = () => sheet.classList.remove('open');
+function open(html) { sheet.innerHTML = html; sheet.classList.add('open'); }
+let bannerTimer;
+function banner(text) {
+  $('banner').textContent = text;
+  $('banner').classList.add('show');
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => $('banner').classList.remove('show'), 2500);
+}
+
+const color = i => COLORS[i] || COLORS[0];
+const nameOf = id => data.players[id]?.name || 'Cualquiera';
+const icon = (cls, col, letter) => L.divIcon({
+  className: '', iconSize: [34, 34], iconAnchor: [17, cls === 'pin' ? 40 : 17],
+  html: `<div class="${cls}" style="background:${col};color:${col}"><b style="color:#140b2e">${esc(letter)}</b></div>`
+});
+
+function render() {
+  layer.clearLayers();
+  let cash = 0;
+  for (const [id, m] of Object.entries(data.missions)) {
+    if (m.done) { cash += Number(m.reward) || 0; }
+    L.marker([m.lat, m.lng], { icon: icon('pin', m.done ? '#8a82a8' : color(m.color), m.done ? '✓' : '!') })
+      .on('click', () => showMission(id)).addTo(layer);
+  }
+  for (const [id, p] of Object.entries(data.players)) {
+    if (p.pos) L.marker([p.pos.lat, p.pos.lng], { icon: icon('who', color(p.color), (p.name || '?')[0].toUpperCase()), zIndexOffset: 500 })
+      .bindTooltip(esc(id === me.id ? 'Tú' : p.name) + ' · ' + new Date(p.pos.t).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }))
+      .addTo(layer);
+  }
+  $('cash').textContent = cash + ' €';
+}
+
+function distance(m) {
+  const pos = data.players[me.id]?.pos;
+  if (!pos) return '';
+  const d = map.distance([pos.lat, pos.lng], [m.lat, m.lng]);
+  return ' · ' + (d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km');
+}
+
+const card = (id, m) => `<div class="card ${m.done ? 'done' : ''}" data-id="${esc(id)}">
+  <b>${esc(m.title)}</b><br>Para: ${esc(nameOf(m.to))} · ${Number(m.reward) || 0} €${distance(m)}
+  ${m.done ? '<br>✓ Completada por ' + esc(nameOf(m.doneBy)) : ''}</div>`;
+
+function showMission(id) {
+  const m = data.missions[id];
+  if (!m) return;
+  open(`${card(id, m)}<p>${esc(m.desc)}</p><div class="row">
+    <button id="done" class="main">${m.done ? 'Reabrir' : 'Completar'}</button>
+    <button id="go">Cómo llegar</button><button id="del">Borrar</button><button id="x">Cerrar</button></div>`);
+  $('x').onclick = close;
+  $('go').onclick = () => window.open(`https://www.google.com/maps/dir/?api=1&destination=${Number(m.lat)},${Number(m.lng)}`);
+  $('del').onclick = () => { if (confirm('¿Borrar la misión?')) { write('missions/' + id, null); close(); } };
+  $('done').onclick = () => {
+    write('missions/' + id, { ...m, done: !m.done, doneBy: m.done ? null : me.id });
+    close();
+  };
+}
+
+map.on('click', close);
+map.on('contextmenu', ({ latlng }) => {
+  const options = Object.entries(data.players).map(([id, p]) => `<option value="${esc(id)}">${esc(p.name)}</option>`).join('');
+  open(`<h2>Nueva misión</h2>
+    <input id="t" placeholder="Nombre de la misión" maxlength="60">
+    <textarea id="d" placeholder="¿Qué hay que hacer?" maxlength="300"></textarea>
+    <select id="to"><option value="">Cualquiera</option>${options}</select>
+    <input id="r" type="number" min="0" placeholder="Recompensa (€ ficticios)">
+    <div class="row"><button id="ok" class="main">Crear</button><button id="x">Cancelar</button></div>`);
+  $('x').onclick = close;
+  $('ok').onclick = () => {
+    const title = $('t').value.trim();
+    if (!title) return $('t').focus();
+    write('missions/' + rand(), { title, desc: $('d').value.trim(), to: $('to').value, reward: Number($('r').value) || 0,
+      lat: latlng.lat, lng: latlng.lng, color: me.color, by: me.id, done: false });
+    close();
+  };
+});
+
+$('bList').onclick = () => {
+  const list = Object.entries(data.missions).sort((a, b) => a[1].done - b[1].done);
+  open(`<h2>Misiones</h2>${list.map(([id, m]) => card(id, m)).join('') || '<p>Mantén pulsado el mapa para crear la primera.</p>'}<button id="x">Cerrar</button>`);
+  $('x').onclick = close;
+  sheet.querySelectorAll('.card').forEach(el => el.onclick = () => {
+    const m = data.missions[el.dataset.id];
+    map.setView([m.lat, m.lng], 17);
+    showMission(el.dataset.id);
+  });
+};
+
+$('bInvite').onclick = async () => {
+  if (!firebaseConfig) return alert('Estás en modo prueba: configura Firebase para invitar.');
+  try {
+    if (navigator.share) await navigator.share({ title: 'Trío City', url: location.href });
+    else { await navigator.clipboard.writeText(location.href); banner('Enlace copiado'); }
+  } catch {}
+};
+
+let watch = null, lastSent = 0, centered = false;
+function stopSharing() {
+  if (watch !== null) navigator.geolocation.clearWatch(watch);
+  watch = null;
+  write(`players/${me.id}/pos`, null);
+  $('bShare').textContent = '📡 Ubicación OFF';
+  $('bShare').classList.remove('on');
+}
+$('bShare').onclick = () => {
+  if (watch !== null) return stopSharing();
+  $('bShare').textContent = '📡 Ubicación ON';
+  $('bShare').classList.add('on');
+  lastSent = 0; centered = false;
+  watch = navigator.geolocation.watchPosition(({ coords }) => {
+    if (watch === null || Date.now() - lastSent < 5000) return;
+    lastSent = Date.now();
+    write(`players/${me.id}/pos`, { lat: coords.latitude, lng: coords.longitude, t: Date.now() });
+    if (!centered) { map.setView([coords.latitude, coords.longitude], 16); centered = true; }
+  }, () => { stopSharing(); alert('No puedo leer tu ubicación. Revisa los permisos del navegador.'); }, { enableHighAccuracy: true });
+};
+
+async function connect() {
+  if (!firebaseConfig) {
+    data = load('demo') || data;
+    write = (path, value) => {
+      const keys = path.split('/'), last = keys.pop();
+      const obj = keys.reduce((o, k) => o[k] ??= {}, data);
+      if (value === null) delete obj[last]; else obj[last] = value;
+      save('demo', data); render();
+    };
+    return;
+  }
+  const v = 'https://www.gstatic.com/firebasejs/10.12.2/';
+  const [{ initializeApp }, A, D] = await Promise.all(
+    ['firebase-app.js', 'firebase-auth.js', 'firebase-database.js'].map(f => import(v + f)));
+  const app = initializeApp(firebaseConfig);
+  await A.signInAnonymously(A.getAuth(app));
+  const db = D.getDatabase(app), path = p => D.ref(db, `rooms/${room}/${p}`);
+  write = (p, value) => D.set(path(p), value).catch(() => banner('Error al guardar'));
+  await new Promise((resolve, reject) => D.onValue(D.ref(db, 'rooms/' + room), snap => {
+    data = { missions: {}, players: {}, ...snap.val() };
+    render(); resolve();
+  }, reject));
+  // Si se cierra la app o se pierde la conexión, se borra tu ubicación
+  D.onValue(D.ref(db, '.info/connected'), s => {
+    if (s.val()) { D.onDisconnect(path(`players/${me.id}/pos`)).remove(); lastSent = 0; }
+  });
+}
+
+function join() {
+  const taken = Object.keys(data.players).length;
+  if (!data.players[me.id] && taken >= 3) { alert('Esta partida ya tiene 3 personas.'); return false; }
+  me.name = data.players[me.id]?.name || me.name || (prompt('Tu nombre:') || 'Player').slice(0, 14);
+  const used = Object.entries(data.players).filter(([id]) => id !== me.id).map(([, p]) => p.color);
+  me.color = data.players[me.id]?.color ?? [0, 1, 2].find(i => !used.includes(i)) ?? 0;
+  save('me', me);
+  write(`players/${me.id}/name`, me.name);
+  write(`players/${me.id}/color`, me.color);
+  return true;
+}
+
+$('bottom').style.display = 'none';
+try {
+  await connect();
+  if (join()) {
+    $('bottom').style.display = 'flex';
+    write(`players/${me.id}/pos`, null);
+    render();
+    banner('Mantén pulsado para crear una misión');
+  }
+} catch (e) {
+  console.error(e);
+  alert('No se pudo conectar. Revisa la config y las reglas de Firebase.');
+}
+</script>
+</body>
+</html>
